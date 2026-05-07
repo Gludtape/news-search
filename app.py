@@ -27,7 +27,7 @@ st.markdown("키워드를 검색하면 Gemini가 구글 검색을 통해 가장 
 # ----------------------------------------------------
 # 화면 탭 구성
 # ----------------------------------------------------
-tab1, tab2, tab3 = st.tabs(["🔍 검색하기", "💾 저장된 뉴스 보기", "📊 통계 분석"])
+tab1, tab2, tab3, tab4 = st.tabs(["🔍 검색하기", "💾 저장된 뉴스 보기", "📊 통계 분석", "📄 자동 보고서"])
 
 # ==========================================
 # Tab 1: 검색 및 저장 로직
@@ -202,3 +202,135 @@ with tab3:
             st.line_chart(date_counts)
     else:
         st.info("통계를 표시할 데이터가 부족합니다.")
+        # ==========================================
+# Tab 4: 자동 보고서 생성
+# ==========================================
+with tab4:
+    st.subheader("📄 자동 뉴스 보고서 생성")
+
+    if data:
+        report_df = pd.DataFrame(data)
+
+        report_df['created_at_dt'] = pd.to_datetime(report_df['created_at'])
+        report_df['created_date'] = report_df['created_at_dt'].dt.date
+
+        min_date = report_df['created_date'].min()
+        max_date = report_df['created_date'].max()
+
+        st.markdown("저장된 뉴스 데이터를 바탕으로 Gemini가 자동 보고서를 작성합니다.")
+
+        col1, col2, col3 = st.columns(3)
+
+        with col1:
+            start_date = st.date_input("시작일", value=min_date)
+
+        with col2:
+            end_date = st.date_input("종료일", value=max_date)
+
+        with col3:
+            max_news_count = st.number_input(
+                "보고서에 포함할 최대 뉴스 수",
+                min_value=1,
+                max_value=50,
+                value=10,
+                step=1
+            )
+
+        keyword_options = sorted(report_df['keyword'].dropna().unique().tolist())
+        selected_keywords = st.multiselect(
+            "키워드 선택 (선택하지 않으면 전체)",
+            options=keyword_options
+        )
+
+        filtered_df = report_df[
+            (report_df['created_date'] >= start_date) &
+            (report_df['created_date'] <= end_date)
+        ]
+
+        if selected_keywords:
+            filtered_df = filtered_df[filtered_df['keyword'].isin(selected_keywords)]
+
+        filtered_df = filtered_df.sort_values("created_at_dt", ascending=False).head(max_news_count)
+
+        st.caption(f"보고서 생성 대상 뉴스: {len(filtered_df)}건")
+
+        if not filtered_df.empty:
+            with st.expander("보고서 대상 뉴스 미리보기"):
+                st.dataframe(
+                    filtered_df[['keyword', 'title', 'source', 'news_date', 'summary']],
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+            if st.button("📄 보고서 생성하기", type="primary"):
+                with st.spinner("Gemini가 뉴스 보고서를 작성 중입니다..."):
+                    try:
+                        news_items_text = ""
+
+                        for idx, row in filtered_df.iterrows():
+                            news_items_text += f"""
+                            [{idx + 1}]
+                            키워드: {row.get('keyword', '')}
+                            제목: {row.get('title', '')}
+                            출처: {row.get('source', '')}
+                            기사일자: {row.get('news_date', '')}
+                            요약: {row.get('summary', '')}
+                            URL: {row.get('url', '')}
+                            """
+
+                        report_prompt = f"""
+                        아래 뉴스 목록을 바탕으로 업무용 뉴스 보고서를 작성해줘.
+
+                        보고서 형식은 반드시 아래 구조를 따라줘.
+
+                        # 오늘의 뉴스 자동 보고서
+
+                        ## 1. 전체 요약
+                        - 핵심 내용을 5줄 이내로 요약
+
+                        ## 2. 주요 이슈 TOP 3
+                        - 가장 중요한 이슈 3개 선정
+                        - 각각 왜 중요한지 설명
+
+                        ## 3. 키워드별 흐름
+                        - 키워드별로 어떤 뉴스가 많았는지 정리
+
+                        ## 4. 주목할 만한 리스크 또는 기회
+                        - 기업, 산업, 정책, 시장 관점에서 정리
+
+                        ## 5. 실무자 코멘트
+                        - 보고서를 읽는 사람이 참고할 만한 의견 작성
+
+                        ## 6. 참고 기사 목록
+                        - 제목 / 출처 / URL 형태로 정리
+
+                        뉴스 목록:
+                        {news_items_text}
+                        """
+
+                        report_response = gemini_client.models.generate_content(
+                            model='gemini-2.5-flash',
+                            contents=report_prompt,
+                            config=types.GenerateContentConfig(
+                                temperature=0.3
+                            )
+                        )
+
+                        report_text = report_response.text
+
+                        st.success("보고서 생성 완료!")
+                        st.markdown(report_text)
+
+                        st.download_button(
+                            label="📥 보고서 TXT 다운로드",
+                            data=report_text.encode("utf-8-sig"),
+                            file_name=f"news_report_{datetime.now().strftime('%Y%m%d_%H%M')}.txt",
+                            mime="text/plain"
+                        )
+
+                    except Exception as e:
+                        st.error(f"보고서 생성 중 오류가 발생했습니다: {str(e)}")
+        else:
+            st.warning("선택한 조건에 해당하는 뉴스가 없습니다.")
+    else:
+        st.info("보고서를 생성할 저장 뉴스가 없습니다. 먼저 뉴스를 검색하고 저장해 주세요.")
